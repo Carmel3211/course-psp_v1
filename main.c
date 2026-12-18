@@ -15,14 +15,16 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define SPD_NITRO 115.0f
 #define ACC 25.0f
 #define ACC_NITRO 55.0f
-#define NITRO_USE 20.0f    /* conso nitro par seconde (sur 100) */
-#define NITRO_RECH 8.0f    /* recharge par seconde */
+#define NITRO_USE 20.0f
+#define NITRO_RECH 8.0f
+#define NB_IA 3
+#define IA_NIVEAU 1.0f
 /* ==================== */
 
 #define BUF_W 512
 #define SCR_W 480
 #define SCR_H 272
-#define MAXV 12000
+#define MAXV 14000
 #define MAXV2 3000
 #define VT (GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D)
 #define VT2 (GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D)
@@ -33,6 +35,11 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define WR(i) ((((i) % NS) + NS) % NS)
 
 typedef struct { unsigned int c; float x, y, z; } Vtx;
+typedef struct {
+    float s, spd, off, vmax, x, z, a;
+    int lap;
+    unsigned int col;
+} Car;
 
 static unsigned int __attribute__((aligned(16))) list[262144];
 static Vtx __attribute__((aligned(16))) buf[MAXV];
@@ -45,7 +52,8 @@ static const float CP[NP][2] = {
     {520, -380}, {450, -220}, {300, -130}, {300, 20},
     {400, 150}, {330, 300}, {120, 330}, {-60, 220}
 };
-static float cx[NS], cz[NS], trx[NS], trz[NS], ttx[NS], ttz[NS];
+static float cx[NS], cz[NS], trx[NS], trz[NS], ttx[NS], ttz[NS], slen[NS];
+static Car ia[NB_IA];
 
 int exit_callback(int a, int b, void *c) {
     sceKernelExitGame();
@@ -133,6 +141,21 @@ static void box(unsigned int c, float bx, float by, float bz, float ang,
     quad(shade(c, 0.8f), p[1], p[3], p[7], p[5]);
 }
 
+static void drawCar(unsigned int col, float x, float z, float a) {
+    float fx = sinf(a), fz = -cosf(a);
+    float rx = cosf(a), rz = sinf(a);
+    box(col, x, 0.7f, z, a, 1.9f, 0.6f, 4.2f);
+    box(rgb(40, 40, 60), x - fx * 0.3f, 1.2f, z - fz * 0.3f, a, 1.5f, 0.5f, 2.0f);
+    for (int i = -1; i <= 1; i += 2) {
+        for (int j = -1; j <= 1; j += 2) {
+            box(rgb(20, 20, 20),
+                x + rx * i * 1.0f + fx * j * 1.4f, 0.4f,
+                z + rz * i * 1.0f + fz * j * 1.4f,
+                a, 0.4f, 0.8f, 0.8f);
+        }
+    }
+}
+
 /* ---------- 2D (affichage tete haute) ---------- */
 static void q2(unsigned int c, float ax, float ay, float bx, float by,
                float dx, float dy, float ex, float ey) {
@@ -191,8 +214,9 @@ static void drawTime(int cs, float x, float y, float w, float h, float t, unsign
 }
 
 static void hud(float cd, int lap, float raceT, int fin, float finT,
-                float spd, float nit, int nOn, int nLock) {
+                float spd, float nit, int nOn, int nLock, int rank) {
     unsigned int W = rgb(255, 255, 255);
+    unsigned int Y = rgb(255, 230, 40);
     nv2 = 0;
 
     int cur = lap + 1;
@@ -200,6 +224,10 @@ static void hud(float cd, int lap, float raceT, int fin, float finT,
     num(cur, 1, 14.0f, 8.0f, 12.0f, 22.0f, 4.0f, W);
     q2(W, 40.0f, 8.0f, 45.0f, 8.0f, 37.0f, 30.0f, 32.0f, 30.0f);
     num(NB_TOURS, 1, 52.0f, 8.0f, 12.0f, 22.0f, 4.0f, W);
+
+    num(rank, 1, 14.0f, 36.0f, 12.0f, 22.0f, 4.0f, Y);
+    q2(Y, 40.0f, 36.0f, 45.0f, 36.0f, 37.0f, 58.0f, 32.0f, 58.0f);
+    num(NB_IA + 1, 1, 52.0f, 36.0f, 12.0f, 22.0f, 4.0f, Y);
 
     drawTime((int)(raceT * 100.0f), 188.0f, 8.0f, 10.0f, 18.0f, 3.0f, W);
 
@@ -235,7 +263,8 @@ static void hud(float cd, int lap, float raceT, int fin, float finT,
             }
         }
         drawTime((int)(finT * 100.0f), 240.0f - timeW(14.0f, 4.0f) * 0.5f,
-                 150.0f, 14.0f, 26.0f, 4.0f, rgb(255, 230, 40));
+                 150.0f, 14.0f, 26.0f, 4.0f, Y);
+        num(rank, 1, 230.0f, 182.0f, 20.0f, 34.0f, 6.0f, Y);
     }
 }
 
@@ -265,7 +294,43 @@ static void buildTrack(void) {
         ttz[k] = dz / l;
         trx[k] = -ttz[k];
         trz[k] = ttx[k];
+        float ex = cx[b] - cx[k], ez = cz[b] - cz[k];
+        slen[k] = sqrtf(ex * ex + ez * ez);
     }
+}
+
+/* ---------- IA ---------- */
+static void aiPlace(Car *c) {
+    float fl = floorf(c->s);
+    int k = WR((int)fl), n = WR(k + 1);
+    float f = c->s - fl;
+    c->x = cx[k] + (cx[n] - cx[k]) * f + trx[k] * c->off;
+    c->z = cz[k] + (cz[n] - cz[k]) * f + trz[k] * c->off;
+    c->a = atan2f(ttx[k], -ttz[k]);
+}
+
+static void aiUpdate(Car *c, int started, float progP, float dt) {
+    int k = WR((int)floorf(c->s));
+    float target = 0.0f;
+    if (started) {
+        int m = WR(k + 10);
+        float dth = fabsf(ttx[k] * ttz[m] - ttz[k] * ttx[m]);
+        float fac = 1.0f - 2.2f * dth;
+        if (fac < 0.45f) fac = 0.45f;
+        target = c->vmax * fac;
+        float dp = c->lap * (float)NS + c->s - progP;
+        if (dp > 40.0f) target *= 0.9f;
+        else if (dp < -40.0f) target *= 1.08f;
+    }
+    if (c->spd < target) c->spd += 22.0f * dt;
+    else c->spd -= 45.0f * dt;
+    if (c->spd < 0.0f) c->spd = 0.0f;
+    c->s += c->spd * dt / slen[k];
+    if (c->s >= (float)NS) {
+        c->s -= (float)NS;
+        c->lap++;
+    }
+    aiPlace(c);
 }
 
 static void initGu(void) {
@@ -298,17 +363,35 @@ int main(void) {
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
-    int st = NS - 4;
+    int st = NS - 16;
     float px = cx[st], pz = cz[st];
     float ang = atan2f(ttx[st], -ttz[st]);
     float camang = ang, spd = 0;
     const float dt = 1.0f / 60.0f;
     float ang0 = atan2f(ttx[0], -ttz[0]);
 
+    static const float AI_V[NB_IA] = {40.0f, 43.0f, 46.0f};
+    static const float AI_OFF[NB_IA] = {-7.0f, 7.0f, -7.0f};
+    static const int AI_START[NB_IA] = {NS - 4, NS - 8, NS - 12};
+    unsigned int AI_COL[NB_IA];
+    AI_COL[0] = rgb(30, 80, 220);
+    AI_COL[1] = rgb(230, 200, 20);
+    AI_COL[2] = rgb(30, 180, 90);
+    for (int i = 0; i < NB_IA; i++) {
+        ia[i].s = (float)AI_START[i];
+        ia[i].spd = 0.0f;
+        ia[i].off = AI_OFF[i];
+        ia[i].vmax = AI_V[i] * IA_NIVEAU;
+        ia[i].lap = -1;
+        ia[i].col = AI_COL[i];
+        aiPlace(&ia[i]);
+    }
+
     float nit = 100.0f;
     int nitLock = 0;
     float cd = 4.0f, raceT = 0.0f, finT = 0.0f;
-    int lap = 0, half = 0, fin = 0, prevbest = st;
+    int lap = 0, half = 0, fin = 0, pl = -1, finRank = 0;
+    int best = st, prevbest = st;
 
     while (1) {
         SceCtrlData pad;
@@ -318,9 +401,13 @@ int main(void) {
             cd -= dt;
             if (cd < 0.0f) cd = 0.0f;
         }
-        int racing = (cd <= 1.0f) && !fin;
+        int started = (cd <= 1.0f);
+        int racing = started && !fin;
         unsigned int btn = racing ? pad.Buttons : 0;
         if (racing) raceT += dt;
+
+        float progP = pl * (float)NS + (float)best;
+        for (int i = 0; i < NB_IA; i++) aiUpdate(&ia[i], started, progP, dt);
 
         float steer = racing ? (((int)pad.Lx - 128) / 128.0f) : 0.0f;
         if (fabsf(steer) < 0.15f) steer = 0;
@@ -357,7 +444,7 @@ int main(void) {
         px += sinf(ang) * spd * dt;
         pz -= cosf(ang) * spd * dt;
 
-        int best = 0;
+        best = 0;
         float bd = 1e18f;
         for (int i = 0; i < NS; i++) {
             float dx = px - cx[i], dz = pz - cz[i];
@@ -375,16 +462,43 @@ int main(void) {
             spd *= 0.97f;
         }
 
-        if (best >= NS * 2 / 5 && best <= NS * 3 / 5) half = 1;
-        if (prevbest > NS * 3 / 4 && best < NS / 4 && half && !fin) {
-            lap++;
-            half = 0;
-            if (lap >= NB_TOURS) {
-                fin = 1;
-                finT = raceT;
+        for (int i = 0; i < NB_IA; i++) {
+            float dx = px - ia[i].x, dz = pz - ia[i].z;
+            float d2 = dx * dx + dz * dz;
+            if (d2 < 10.24f && d2 > 0.0001f) {
+                float d = sqrtf(d2);
+                float push = (3.2f - d) * 0.5f;
+                px += dx / d * push;
+                pz += dz / d * push;
+                spd *= 0.985f;
             }
         }
+
+        if (best >= NS * 2 / 5 && best <= NS * 3 / 5) half = 1;
+        if (prevbest > NS * 3 / 4 && best < NS / 4) {
+            pl++;
+            if (half && !fin) {
+                lap++;
+                half = 0;
+                if (lap >= NB_TOURS) {
+                    fin = 1;
+                    finT = raceT;
+                }
+            }
+        } else if (prevbest < NS / 4 && best > NS * 3 / 4) {
+            pl--;
+        }
         prevbest = best;
+
+        float progNow = pl * (float)NS + (float)best;
+        int rank = 1;
+        for (int i = 0; i < NB_IA; i++) {
+            if (ia[i].lap * (float)NS + ia[i].s > progNow) rank++;
+        }
+        if (fin) {
+            if (!finRank) finRank = rank;
+            rank = finRank;
+        }
 
         camang += (ang - camang) * 0.1f;
         camx = px - sinf(camang) * 10.0f;
@@ -459,20 +573,13 @@ int main(void) {
             }
         }
 
-        float fx = sinf(ang), fz = -cosf(ang);
-        float rx = cosf(ang), rz = sinf(ang);
-        box(rgb(200, 20, 20), px, 0.7f, pz, ang, 1.9f, 0.6f, 4.2f);
-        box(rgb(40, 40, 60), px - fx * 0.3f, 1.2f, pz - fz * 0.3f, ang, 1.5f, 0.5f, 2.0f);
-        for (int a = -1; a <= 1; a += 2) {
-            for (int b = -1; b <= 1; b += 2) {
-                box(rgb(20, 20, 20),
-                    px + rx * a * 1.0f + fx * b * 1.4f, 0.4f,
-                    pz + rz * a * 1.0f + fz * b * 1.4f,
-                    ang, 0.4f, 0.8f, 0.8f);
-            }
+        for (int i = 0; i < NB_IA; i++) {
+            float dx = ia[i].x - px, dz = ia[i].z - pz;
+            if (dx * dx + dz * dz < 62500.0f) drawCar(ia[i].col, ia[i].x, ia[i].z, ia[i].a);
         }
+        drawCar(rgb(200, 20, 20), px, pz, ang);
 
-        hud(cd, lap, raceT, fin, finT, spd, nit, nOn, nitLock);
+        hud(cd, lap, raceT, fin, finT, spd, nit, nOn, nitLock, rank);
 
         float fov = 75.0f;
         if (spd > SPD_MAX) fov += (spd - SPD_MAX) * 0.25f;
