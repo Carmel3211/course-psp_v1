@@ -8,6 +8,14 @@
 PSP_MODULE_INFO("CourseNitro", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 
+/* ===== REGLAGES ===== */
+#define HW 16.0f          /* demi-largeur de la piste */
+#define SPD_MAX 45.0f     /* vitesse max normale */
+#define SPD_NITRO 115.0f  /* vitesse max avec nitro */
+#define ACC 25.0f         /* acceleration normale */
+#define ACC_NITRO 55.0f   /* acceleration nitro */
+/* ==================== */
+
 #define BUF_W 512
 #define SCR_W 480
 #define SCR_H 272
@@ -18,7 +26,6 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define SUB 24
 #define NS (NP * SUB)
 #define WR(i) ((((i) % NS) + NS) % NS)
-#define HW 10.0f
 
 typedef struct { unsigned int c; float x, y, z; } Vtx;
 
@@ -193,19 +200,20 @@ int main(void) {
         if (pad.Buttons & PSP_CTRL_LEFT) steer = -1;
         if (pad.Buttons & PSP_CTRL_RIGHT) steer = 1;
         int nitro = (pad.Buttons & PSP_CTRL_CIRCLE) != 0;
-        float maxs = nitro ? 70.0f : 45.0f;
+        float maxs = nitro ? SPD_NITRO : SPD_MAX;
 
-        if (pad.Buttons & PSP_CTRL_CROSS) spd += (nitro ? 40.0f : 25.0f) * dt;
+        if (pad.Buttons & PSP_CTRL_CROSS) spd += (nitro ? ACC_NITRO : ACC) * dt;
         else if (spd > 0) spd -= 8.0f * dt;
         else if (spd < 0) spd += 8.0f * dt;
-        if (pad.Buttons & PSP_CTRL_SQUARE) spd -= 50.0f * dt;
-        if (spd > maxs) spd = maxs;
+        if (spd > maxs) spd -= 30.0f * dt;
+        if (pad.Buttons & PSP_CTRL_SQUARE) spd -= 60.0f * dt;
         if (spd < -10.0f) spd = -10.0f;
 
         float k = spd / 15.0f;
         if (k > 1) k = 1;
         if (k < -1) k = -1;
         float turn = 2.0f - fabsf(spd) / 70.0f;
+        if (turn < 0.8f) turn = 0.8f;
         ang += steer * turn * dt * k;
 
         px += sinf(ang) * spd * dt;
@@ -220,7 +228,7 @@ int main(void) {
         }
         float lat = (px - cx[best]) * trx[best] + (pz - cz[best]) * trz[best];
         float al = fabsf(lat);
-        if (al > HW && spd > 15.0f) spd -= 30.0f * dt;
+        if (al > HW && spd > 15.0f) spd -= 40.0f * dt;
         if (al > HW + 8.0f) {
             float side = (lat > 0) ? 1.0f : -1.0f;
             float ex = al - (HW + 8.0f);
@@ -230,9 +238,9 @@ int main(void) {
         }
 
         camang += (ang - camang) * 0.1f;
-        camx = px - sinf(camang) * 9.0f;
-        camz = pz + cosf(camang) * 9.0f;
-        camy = 3.5f;
+        camx = px - sinf(camang) * 10.0f;
+        camz = pz + cosf(camang) * 10.0f;
+        camy = 4.0f;
         camyaw = camang;
         campitch = 0.18f;
 
@@ -262,18 +270,18 @@ int main(void) {
 
             unsigned int cc = (j & 1) ? rgb(220, 30, 30) : rgb(240, 240, 240);
             quadxz(cc, 0.03f,
-                   lx0 - trx[j] * 1.5f, lz0 - trz[j] * 1.5f, lx0, lz0,
-                   lx1, lz1, lx1 - trx[n] * 1.5f, lz1 - trz[n] * 1.5f);
+                   lx0 - trx[j] * 2.0f, lz0 - trz[j] * 2.0f, lx0, lz0,
+                   lx1, lz1, lx1 - trx[n] * 2.0f, lz1 - trz[n] * 2.0f);
             quadxz(cc, 0.03f,
-                   rx0, rz0, rx0 + trx[j] * 1.5f, rz0 + trz[j] * 1.5f,
-                   rx1 + trx[n] * 1.5f, rz1 + trz[n] * 1.5f, rx1, rz1);
+                   rx0, rz0, rx0 + trx[j] * 2.0f, rz0 + trz[j] * 2.0f,
+                   rx1 + trx[n] * 2.0f, rz1 + trz[n] * 2.0f, rx1, rz1);
 
             if (!(j & 1) && j != 0) {
                 quadxz(rgb(255, 255, 255), 0.03f,
-                       cx[j] - trx[j] * 0.25f, cz[j] - trz[j] * 0.25f,
-                       cx[j] + trx[j] * 0.25f, cz[j] + trz[j] * 0.25f,
-                       cx[n] + trx[n] * 0.25f, cz[n] + trz[n] * 0.25f,
-                       cx[n] - trx[n] * 0.25f, cz[n] - trz[n] * 0.25f);
+                       cx[j] - trx[j] * 0.3f, cz[j] - trz[j] * 0.3f,
+                       cx[j] + trx[j] * 0.3f, cz[j] + trz[j] * 0.3f,
+                       cx[n] + trx[n] * 0.3f, cz[n] + trz[n] * 0.3f,
+                       cx[n] - trx[n] * 0.3f, cz[n] - trz[n] * 0.3f);
             }
         }
 
@@ -295,10 +303,10 @@ int main(void) {
             float dx = px - cx[0], dz = pz - cz[0];
             if (dx * dx + dz * dz < 90000.0f) {
                 for (int side = -1; side <= 1; side += 2) {
-                    box(rgb(120, 120, 130), cx[0] + trx[0] * side * (HW + 1.5f), 3.5f,
-                        cz[0] + trz[0] * side * (HW + 1.5f), ang0, 1.0f, 7.0f, 1.0f);
+                    box(rgb(120, 120, 130), cx[0] + trx[0] * side * (HW + 2.5f), 4.5f,
+                        cz[0] + trz[0] * side * (HW + 2.5f), ang0, 1.2f, 9.0f, 1.2f);
                 }
-                box(rgb(200, 30, 30), cx[0], 7.5f, cz[0], ang0, 23.0f, 1.4f, 1.0f);
+                box(rgb(200, 30, 30), cx[0], 9.5f, cz[0], ang0, 2.0f * (HW + 2.5f) + 1.2f, 1.6f, 1.0f);
             }
         }
 
@@ -315,6 +323,9 @@ int main(void) {
             }
         }
 
+        float fov = 75.0f;
+        if (spd > SPD_MAX) fov += (spd - SPD_MAX) * 0.25f;
+
         sceGuStart(GU_DIRECT, list);
         sceGuClearColor(0xFFEBCE87);
         sceGuClearDepth(0);
@@ -322,7 +333,7 @@ int main(void) {
 
         sceGumMatrixMode(GU_PROJECTION);
         sceGumLoadIdentity();
-        sceGumPerspective(75.0f, 16.0f / 9.0f, 1.0f, 1000.0f);
+        sceGumPerspective(fov, 16.0f / 9.0f, 1.0f, 1000.0f);
         sceGumMatrixMode(GU_VIEW);
         sceGumLoadIdentity();
         sceGumMatrixMode(GU_MODEL);
