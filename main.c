@@ -9,18 +9,23 @@ PSP_MODULE_INFO("CourseNitro", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 
 /* ===== REGLAGES ===== */
-#define HW 16.0f          /* demi-largeur de la piste */
-#define SPD_MAX 45.0f     /* vitesse max normale */
-#define SPD_NITRO 115.0f  /* vitesse max avec nitro */
-#define ACC 25.0f         /* acceleration normale */
-#define ACC_NITRO 55.0f   /* acceleration nitro */
+#define NB_TOURS 3
+#define HW 16.0f
+#define SPD_MAX 45.0f
+#define SPD_NITRO 115.0f
+#define ACC 25.0f
+#define ACC_NITRO 55.0f
+#define NITRO_USE 20.0f    /* conso nitro par seconde (sur 100) */
+#define NITRO_RECH 8.0f    /* recharge par seconde */
 /* ==================== */
 
 #define BUF_W 512
 #define SCR_W 480
 #define SCR_H 272
 #define MAXV 12000
+#define MAXV2 3000
 #define VT (GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D)
+#define VT2 (GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D)
 
 #define NP 13
 #define SUB 24
@@ -31,7 +36,8 @@ typedef struct { unsigned int c; float x, y, z; } Vtx;
 
 static unsigned int __attribute__((aligned(16))) list[262144];
 static Vtx __attribute__((aligned(16))) buf[MAXV];
-static int nv = 0;
+static Vtx __attribute__((aligned(16))) buf2[MAXV2];
+static int nv = 0, nv2 = 0;
 static float camx, camy, camz, camyaw, campitch;
 
 static const float CP[NP][2] = {
@@ -67,6 +73,7 @@ static unsigned int shade(unsigned int c, float k) {
     return rgb(r, g, b);
 }
 
+/* ---------- 3D ---------- */
 static void vert(unsigned int c, float wx, float wy, float wz) {
     float rx = wx - camx, ry = wy - camy, rz = wz - camz;
     float cy = cosf(camyaw), sy = sinf(camyaw);
@@ -126,6 +133,113 @@ static void box(unsigned int c, float bx, float by, float bz, float ang,
     quad(shade(c, 0.8f), p[1], p[3], p[7], p[5]);
 }
 
+/* ---------- 2D (affichage tete haute) ---------- */
+static void q2(unsigned int c, float ax, float ay, float bx, float by,
+               float dx, float dy, float ex, float ey) {
+    if (nv2 + 6 > MAXV2) return;
+    Vtx *v = &buf2[nv2];
+    v[0] = (Vtx){c, ax, ay, 0.0f};
+    v[1] = (Vtx){c, bx, by, 0.0f};
+    v[2] = (Vtx){c, dx, dy, 0.0f};
+    v[3] = (Vtx){c, ax, ay, 0.0f};
+    v[4] = (Vtx){c, dx, dy, 0.0f};
+    v[5] = (Vtx){c, ex, ey, 0.0f};
+    nv2 += 6;
+}
+
+static void r2(unsigned int c, float x0, float y0, float x1, float y1) {
+    q2(c, x0, y0, x1, y0, x1, y1, x0, y1);
+}
+
+static void digit(int d, float x, float y, float w, float h, float t, unsigned int c) {
+    static const unsigned char S[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
+    unsigned char m = S[d % 10];
+    if (m & 1)  r2(c, x, y, x + w, y + t);
+    if (m & 2)  r2(c, x + w - t, y, x + w, y + h * 0.5f);
+    if (m & 4)  r2(c, x + w - t, y + h * 0.5f, x + w, y + h);
+    if (m & 8)  r2(c, x, y + h - t, x + w, y + h);
+    if (m & 16) r2(c, x, y + h * 0.5f, x + t, y + h);
+    if (m & 32) r2(c, x, y, x + t, y + h * 0.5f);
+    if (m & 64) r2(c, x, y + h * 0.5f - t * 0.5f, x + w, y + h * 0.5f + t * 0.5f);
+}
+
+static float num(int v, int n, float x, float y, float w, float h, float t, unsigned int c) {
+    int div = 1;
+    for (int i = 1; i < n; i++) div *= 10;
+    if (v < 0) v = 0;
+    for (int i = 0; i < n; i++) {
+        digit((v / div) % 10, x, y, w, h, t, c);
+        div /= 10;
+        x += w + t * 1.5f;
+    }
+    return x;
+}
+
+static float timeW(float w, float t) {
+    return 6.0f * (w + 1.5f * t) + 2.0f * 3.0f * t;
+}
+
+static void drawTime(int cs, float x, float y, float w, float h, float t, unsigned int c) {
+    x = num((cs / 6000) % 100, 2, x, y, w, h, t, c);
+    r2(c, x, y + h * 0.3f, x + t, y + h * 0.3f + t);
+    r2(c, x, y + h * 0.7f, x + t, y + h * 0.7f + t);
+    x += 3.0f * t;
+    x = num((cs / 100) % 60, 2, x, y, w, h, t, c);
+    r2(c, x, y + h - t, x + t, y + h);
+    x += 3.0f * t;
+    num(cs % 100, 2, x, y, w, h, t, c);
+}
+
+static void hud(float cd, int lap, float raceT, int fin, float finT,
+                float spd, float nit, int nOn, int nLock) {
+    unsigned int W = rgb(255, 255, 255);
+    nv2 = 0;
+
+    int cur = lap + 1;
+    if (cur > NB_TOURS) cur = NB_TOURS;
+    num(cur, 1, 14.0f, 8.0f, 12.0f, 22.0f, 4.0f, W);
+    q2(W, 40.0f, 8.0f, 45.0f, 8.0f, 37.0f, 30.0f, 32.0f, 30.0f);
+    num(NB_TOURS, 1, 52.0f, 8.0f, 12.0f, 22.0f, 4.0f, W);
+
+    drawTime((int)(raceT * 100.0f), 188.0f, 8.0f, 10.0f, 18.0f, 3.0f, W);
+
+    if (cd > 0.0f) {
+        int n = (int)ceilf(cd - 1.0f);
+        for (int i = 0; i < 3; i++) {
+            unsigned int lc = rgb(50, 50, 50);
+            if (cd > 1.0f) {
+                if (i < 4 - n) lc = rgb(230, 20, 20);
+            } else {
+                lc = rgb(20, 220, 40);
+            }
+            r2(lc, 195.0f + i * 30.0f, 36.0f, 215.0f + i * 30.0f, 56.0f);
+        }
+        if (cd > 1.0f) num(n, 1, 218.0f, 80.0f, 44.0f, 80.0f, 12.0f, W);
+    }
+
+    float bx0 = 150.0f, bx1 = 330.0f, by0 = 222.0f, by1 = 232.0f;
+    r2(rgb(20, 20, 20), bx0 - 2.0f, by0 - 2.0f, bx1 + 2.0f, by1 + 2.0f);
+    unsigned int nc = nLock ? rgb(255, 90, 30) : (nOn ? rgb(255, 230, 40) : rgb(0, 200, 255));
+    r2(nc, bx0, by0, bx0 + (bx1 - bx0) * nit / 100.0f, by1);
+
+    int kmh = (int)(fabsf(spd) * 3.6f);
+    if (kmh > 999) kmh = 999;
+    num(kmh, 3, 210.0f, 240.0f, 14.0f, 26.0f, 4.0f, W);
+
+    if (fin) {
+        for (int i = 0; i < 8; i++) {
+            for (int j = 0; j < 3; j++) {
+                unsigned int fc = ((i + j) & 1) ? rgb(0, 0, 0) : rgb(255, 255, 255);
+                r2(fc, 184.0f + i * 14.0f, 95.0f + j * 14.0f,
+                   198.0f + i * 14.0f, 109.0f + j * 14.0f);
+            }
+        }
+        drawTime((int)(finT * 100.0f), 240.0f - timeW(14.0f, 4.0f) * 0.5f,
+                 150.0f, 14.0f, 26.0f, 4.0f, rgb(255, 230, 40));
+    }
+}
+
+/* ---------- Circuit ---------- */
 static void buildTrack(void) {
     for (int i = 0; i < NP; i++) {
         const float *p0 = CP[(i + NP - 1) % NP];
@@ -176,8 +290,8 @@ static void initGu(void) {
 }
 
 int main(void) {
-    int t = sceKernelCreateThread("cb", callback_thread, 0x11, 0xFA0, 0, 0);
-    if (t >= 0) sceKernelStartThread(t, 0, 0);
+    int th = sceKernelCreateThread("cb", callback_thread, 0x11, 0xFA0, 0, 0);
+    if (th >= 0) sceKernelStartThread(th, 0, 0);
 
     buildTrack();
     initGu();
@@ -191,22 +305,46 @@ int main(void) {
     const float dt = 1.0f / 60.0f;
     float ang0 = atan2f(ttx[0], -ttz[0]);
 
+    float nit = 100.0f;
+    int nitLock = 0;
+    float cd = 4.0f, raceT = 0.0f, finT = 0.0f;
+    int lap = 0, half = 0, fin = 0, prevbest = st;
+
     while (1) {
         SceCtrlData pad;
         sceCtrlPeekBufferPositive(&pad, 1);
 
-        float steer = ((int)pad.Lx - 128) / 128.0f;
-        if (fabsf(steer) < 0.15f) steer = 0;
-        if (pad.Buttons & PSP_CTRL_LEFT) steer = -1;
-        if (pad.Buttons & PSP_CTRL_RIGHT) steer = 1;
-        int nitro = (pad.Buttons & PSP_CTRL_CIRCLE) != 0;
-        float maxs = nitro ? SPD_NITRO : SPD_MAX;
+        if (cd > 0.0f) {
+            cd -= dt;
+            if (cd < 0.0f) cd = 0.0f;
+        }
+        int racing = (cd <= 1.0f) && !fin;
+        unsigned int btn = racing ? pad.Buttons : 0;
+        if (racing) raceT += dt;
 
-        if (pad.Buttons & PSP_CTRL_CROSS) spd += (nitro ? ACC_NITRO : ACC) * dt;
+        float steer = racing ? (((int)pad.Lx - 128) / 128.0f) : 0.0f;
+        if (fabsf(steer) < 0.15f) steer = 0;
+        if (btn & PSP_CTRL_LEFT) steer = -1;
+        if (btn & PSP_CTRL_RIGHT) steer = 1;
+
+        if (nit <= 0.0f) nitLock = 1;
+        if (nit >= 20.0f) nitLock = 0;
+        int nOn = (btn & PSP_CTRL_CIRCLE) && !nitLock && nit > 0.0f;
+        if (nOn) {
+            nit -= NITRO_USE * dt;
+            if (nit < 0.0f) nit = 0.0f;
+        } else {
+            nit += NITRO_RECH * dt;
+            if (nit > 100.0f) nit = 100.0f;
+        }
+        float maxs = nOn ? SPD_NITRO : SPD_MAX;
+
+        if (btn & PSP_CTRL_CROSS) spd += (nOn ? ACC_NITRO : ACC) * dt;
         else if (spd > 0) spd -= 8.0f * dt;
         else if (spd < 0) spd += 8.0f * dt;
         if (spd > maxs) spd -= 30.0f * dt;
-        if (pad.Buttons & PSP_CTRL_SQUARE) spd -= 60.0f * dt;
+        if (btn & PSP_CTRL_SQUARE) spd -= 60.0f * dt;
+        if (fin && spd > 0) spd -= 20.0f * dt;
         if (spd < -10.0f) spd = -10.0f;
 
         float k = spd / 15.0f;
@@ -236,6 +374,17 @@ int main(void) {
             pz -= trz[best] * side * ex;
             spd *= 0.97f;
         }
+
+        if (best >= NS * 2 / 5 && best <= NS * 3 / 5) half = 1;
+        if (prevbest > NS * 3 / 4 && best < NS / 4 && half && !fin) {
+            lap++;
+            half = 0;
+            if (lap >= NB_TOURS) {
+                fin = 1;
+                finT = raceT;
+            }
+        }
+        prevbest = best;
 
         camang += (ang - camang) * 0.1f;
         camx = px - sinf(camang) * 10.0f;
@@ -323,6 +472,8 @@ int main(void) {
             }
         }
 
+        hud(cd, lap, raceT, fin, finT, spd, nit, nOn, nitLock);
+
         float fov = 75.0f;
         if (spd > SPD_MAX) fov += (spd - SPD_MAX) * 0.25f;
 
@@ -344,6 +495,10 @@ int main(void) {
         sceGumDrawArray(GU_TRIANGLES, VT, n1, 0, buf);
         sceGuEnable(GU_DEPTH_TEST);
         sceGumDrawArray(GU_TRIANGLES, VT, nv - n1, 0, buf + n1);
+
+        sceGuDisable(GU_DEPTH_TEST);
+        sceGuDrawArray(GU_TRIANGLES, VT2, nv2, 0, buf2);
+        sceGuEnable(GU_DEPTH_TEST);
 
         sceGuFinish();
         sceGuSync(0, 0);
