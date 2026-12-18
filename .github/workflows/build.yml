@@ -1,0 +1,15 @@
+name: Build PSP
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        run: docker run --rm -v ${{ github.workspace }}:/src -w /src ghcr.io/pspdev/pspdev:latest make
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EBOOT
+          path: EBOOT.PBP
